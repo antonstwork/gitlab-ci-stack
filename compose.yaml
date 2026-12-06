@@ -38,8 +38,8 @@ services:
       - gitlab_root_password
     ports:
       # Loopback only: reachable from this machine, not from the network.
-      - "${BIND_IPV4}:${GITLAB_HTTP_PORT}:${GITLAB_HTTP_PORT}"
-      - "[${BIND_IPV6}]:${GITLAB_HTTP_PORT}:${GITLAB_HTTP_PORT}"
+      - "${BIND_IPV4}:${GITLAB_HTTP_PORT}:80"
+      - "[${BIND_IPV6}]:${GITLAB_HTTP_PORT}:80"
       - "${BIND_IPV4}:${GITLAB_SSH_PORT}:22"
       - "[${BIND_IPV6}]:${GITLAB_SSH_PORT}:22"
     volumes:

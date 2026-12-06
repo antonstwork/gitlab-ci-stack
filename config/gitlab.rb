@@ -17,10 +17,13 @@ ssh_port  = ENV.fetch('GITLAB_SSH_PORT', '2222')
 # -----------------------------------------------------------------------------
 # URL and ports
 # -----------------------------------------------------------------------------
-# nginx inside the container listens on the port from external_url (8080), which is
-# published 1:1 on the host. The runner reaches the same nginx as http://gitlab:8080
-# (internal Docker name); nginx answers any Host header.
+# Users see http://gitlab.localhost:8080 (external_url). nginx inside the container
+# listens on port 80, and compose.yaml publishes 8080 -> 80.
+# Without this, nginx would listen on the external_url port (8080) and collide with
+# Puma's internal listener on 127.0.0.1:8080: Puma crash-loops and every page is a 502.
+# The runner reaches the same nginx as http://gitlab (internal Docker name).
 external_url "http://#{host}:#{http_port}"
+nginx['listen_port'] = 80
 # sshd listens on 22 in the container; clone URLs must show the published port.
 gitlab_rails['gitlab_shell_ssh_port'] = ssh_port.to_i
 # Plain HTTP on loopback. TLS is listed under "Before production" in the README.
@@ -80,10 +83,8 @@ gitaly['env'] = {
   'GITALY_COMMAND_SPAWN_MAX_PARALLEL' => '2'
 }
 
-# Omnibus sizes these from the *host's* RAM and CPU count, not the container's
-# limits. On a large host it would size PostgreSQL buffers and nginx workers for
-# memory this container doesn't have, so set them explicitly.
-postgresql['shared_buffers'] = '256MB'
+# Omnibus starts one nginx worker per *host* CPU (8 on the test machine), not per CPU
+# the container may use. 2 is plenty behind a single Puma process.
 nginx['worker_processes'] = 2
 
 # Components this setup does not use. Each one off means less memory and less attack surface.

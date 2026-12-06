@@ -16,7 +16,7 @@ die() { printf '\033[1;31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
 dir=${1:-}
 [[ -n $dir && -d $dir ]] || die "usage: scripts/restore.sh backups/<timestamp> [--yes]"
-archive=$(find "$dir" -maxdepth 1 -name '*_gitlab_backup.tar' | head -n1)
+archive=$(find "$dir" -maxdepth 1 -name '*_gitlab_backup.tar' -print -quit)
 [[ -n $archive ]] || die "no *_gitlab_backup.tar in $dir"
 [[ -s $dir/etc-gitlab.tar.gz ]] || die "no etc-gitlab.tar.gz in $dir (needed for gitlab-secrets.json)"
 

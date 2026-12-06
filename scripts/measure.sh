@@ -48,9 +48,11 @@ sample() {
           for (k in sum) printf "%-30s %7.0f %7.0f %7.0f %8s\n", k, lo[k], sum[k]/cnt[k], hi[k], lim[k] }'
 }
 
-# breakdown CONTAINER: proportional memory (PSS) per GitLab component, largest first
+# breakdown CONTAINER: proportional memory (PSS) per GitLab component, largest first.
+# --privileged only gives this one read-only exec CAP_SYS_PTRACE: without it, root can't
+# read smaps of processes owned by other users (git, gitlab-psql, ...).
 breakdown() {
-  docker exec "$1" sh -c '
+  docker exec --privileged "$1" sh -c '
     for d in /proc/[0-9]*; do
       pss=$(awk "/^Pss:/ {print \$2}" "$d/smaps_rollup" 2>/dev/null) || continue
       cmd=$(tr "\0" " " < "$d/cmdline" 2>/dev/null | cut -c1-200)
@@ -78,8 +80,8 @@ breakdown() {
 sizing() {
   local c=$1
   docker exec "$c" sh -c '
-    printf "puma processes:            %s\n" "$(ps -eo args | grep -c "^puma")"
-    printf "sidekiq threads:           %s\n" "$(ps -eo args | grep -o "of [0-9]* busy" | head -n1)"
+    printf "puma processes:            %s (master + workers; 1 = single mode)\n" "$(ps -eo args | grep -c "^puma")"
+    printf "sidekiq threads:           %s\n" "$(ps -eo args | grep -o "of [0-9]* busy" | grep -o "[0-9][0-9]*" | tail -n1)"
     printf "nginx worker processes:    %s\n" "$(ps -eo args | grep -c "^nginx: worker")"
     printf "monitoring processes:      %s\n" "$(ps -eo args | grep -cE "prometheus|alertmanager|exporter")"
     printf "kas processes:             %s\n" "$(ps -eo args | grep -c "gitlab-kas")"' || true
@@ -113,7 +115,7 @@ EOF
 wait_booted() {
   local deadline=$((SECONDS + $2))
   while ((SECONDS < deadline)); do
-    if docker logs "$1" 2>&1 | grep -q "gitlab Reconfigured!" &&
+    if docker logs "$1" 2>&1 | grep -c "gitlab Reconfigured!" >/dev/null &&
        [[ $(docker inspect --format '{{.State.Health.Status}}' "$1") == healthy ]]; then
       return 0
     fi
@@ -133,7 +135,7 @@ baseline() {
   start=$SECONDS
   docker run --detach --name "$BASELINE" --hostname "$GITLAB_HOST" \
     --memory 6g --memory-swap 6g --cpus 3 --shm-size 256m \
-    --env GITLAB_OMNIBUS_CONFIG="external_url 'http://${GITLAB_HOST}:${GITLAB_HTTP_PORT}'" \
+    --env GITLAB_OMNIBUS_CONFIG="external_url 'http://${GITLAB_HOST}'" \
     "gitlab/gitlab-ce:${GITLAB_VERSION}" >/dev/null
   wait_booted "$BASELINE" 1800 || log "Boot did not complete in 30 min; recording what is there"
   boot=$((SECONDS - start))

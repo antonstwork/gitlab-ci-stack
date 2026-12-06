@@ -17,8 +17,8 @@ log_level = "info"
   name = "dind-runner"
   # Internal name, not http://gitlab.localhost:8080: curl/git resolve *.localhost to the
   # container's own loopback (RFC 6761) and ignore /etc/hosts.
-  url = "http://gitlab:__GITLAB_HTTP_PORT__"
-  clone_url = "http://gitlab:__GITLAB_HTTP_PORT__"
+  url = "http://gitlab"
+  clone_url = "http://gitlab"
   token = "__RUNNER_TOKEN__"
   executor = "docker"
 

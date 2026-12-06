@@ -84,7 +84,7 @@ Every step checks the current state first, so the script is safe to run again at
 │  4 GB / 3 CPU                  no capabilities                   │ job containers         │ │
 │        ▲                       256 MB                            │ 512 MB / 1 CPU each    │ │
 │        │                                                         │ unprivileged           │ │
-│        └──────────── git clone / artifacts: http://gitlab:8080 ──┴────────────────────────┘ │
+│        └────────────── git clone / artifacts: http://gitlab ─────┴────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -98,7 +98,7 @@ Every step checks the current state first, so the script is safe to run again at
   and all CI work together is capped by this one container's limits.
 
 **Two URLs, on purpose.** People use `http://gitlab.localhost:8080`. The runner and the
-jobs use `http://gitlab:8080` (`url` and `clone_url` in the runner config), because
+jobs use `http://gitlab` (`url` and `clone_url` in the runner config), because
 `curl`/`git` resolve every `*.localhost` name to the *container's own* loopback and
 ignore `/etc/hosts`. Verified with curl 8.23 in the runner image. Inside job containers,
 `gitlab` is mapped to GitLab's fixed IP through `extra_hosts`, because containers nested
@@ -220,7 +220,7 @@ Everything machine-specific is in `.env`. It holds no secrets and is committed.
 | `RUNNER_VERSION` | `alpine-v19.6.2` | Keep on the same minor version as GitLab |
 | `DIND_VERSION` | `29.10.1-dind` | Docker daemon used by CI jobs |
 | `GITLAB_HOST` | `gitlab.localhost` | Host name in GitLab's URLs |
-| `GITLAB_HTTP_PORT` | `8080` | Published port **and** nginx port inside the container |
+| `GITLAB_HTTP_PORT` | `8080` | Host port for the web UI. Inside the container nginx always listens on 80. |
 | `GITLAB_SSH_PORT` | `2222` | Published port for Git over SSH (container port 22) |
 | `BIND_IPV4` / `BIND_IPV6` | `127.0.0.1` / `::1` | Host addresses the ports are published on |
 | `STACK_SUBNET` / `GITLAB_IP` | `172.29.0.0/24` / `172.29.0.10` | Change both if the subnet collides |
@@ -296,8 +296,9 @@ Per-job limits (512 MB / 1 CPU) and the image allowlist are in the runner templa
 - The bundled Prometheus, Alertmanager and exporters are off; in-app Prometheus metrics are off
 - jemalloc `MALLOC_CONF` returns freed memory sooner (Rails and Gitaly)
 - Gitaly concurrency limits; KAS, registry and Pages off
-- **Explicit sizing of PostgreSQL `shared_buffers` (256 MB) and nginx workers (2).**
-  Omnibus sizes these from the *host's* RAM and CPU count, not the container's limits.
+- **nginx workers 8 → 2.** Omnibus starts one worker per *host* CPU, ignoring the
+  container's CPU limit. (PostgreSQL `shared_buffers` already defaults to a fixed 256 MB,
+  as measured, so it's left alone.)
 
 **Measured effect**
 
@@ -351,7 +352,8 @@ Restoring requires **exactly** the same GitLab version; the script checks this.
 
 | Symptom | Fix |
 |---|---|
-| `Port 127.0.0.1:8080 is already in use` | Change `GITLAB_HTTP_PORT` in `.env`. It's also nginx's internal port, so nothing else needs to change. |
+| `Port 127.0.0.1:8080 is already in use` | Change `GITLAB_HTTP_PORT` in `.env`. Only the host side changes; nginx stays on 80 inside the container. |
+| Every page is a **502** and never recovers | Puma is crash-looping; see `docker compose exec gitlab tail /var/log/gitlab/puma/current`. One known cause, avoided here: nginx listening on 8080 inside the container, where Puma already listens. That's why `nginx['listen_port'] = 80` is set. |
 | `Pool overlaps with other one on this host` | Change `STACK_SUBNET` and `GITLAB_IP` in `.env` |
 | 502 page right after start | GitLab is still booting (first boot about 5–10 min). `docker compose logs -f gitlab` |
 | Runner shows *offline* | `docker compose logs gitlab-runner`; re-run `./scripts/setup.sh` (re-registers if the token is invalid) |

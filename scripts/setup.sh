@@ -102,7 +102,7 @@ preflight() {
   version_ge "${compose_v#v}" 2.24.0 || die "Docker Compose >= 2.24 required (found $compose_v)"
   ok "Docker Engine $engine, Compose $compose_v"
 
-  if ! docker compose ps --status running --services 2>/dev/null | grep -qx gitlab; then
+  if ! docker compose ps --status running --services 2>/dev/null | grep -cx gitlab >/dev/null; then
     # GitLab isn't running yet, so its ports must be free.
     local port
     for port in "$GITLAB_HTTP_PORT" "$GITLAB_SSH_PORT"; do
@@ -170,7 +170,7 @@ start_stack() {
   c=$(docker compose ps --format '{{.Name}}' gitlab)
   started=$(docker inspect --format '{{.State.StartedAt}}' "$c")
   for _ in $(seq 1 120); do
-    if docker logs --since "$started" "$c" 2>&1 | grep -q "gitlab Reconfigured!"; then
+    if docker logs --since "$started" "$c" 2>&1 | grep -c "gitlab Reconfigured!" >/dev/null; then
       booted=true
       break
     fi
@@ -209,8 +209,15 @@ create_admin_token() {
     ).execute
     abort("token creation failed: #{result.message}") unless result.success?
     puts result.payload[:personal_access_token].token
-  ' | tail -n1)
-  [[ $TOKEN == glpat-* ]] || { TOKEN=""; die "Could not create the temporary admin token"; }
+  ' 2>&1) || true
+  # Rails also prints warnings; the token is the last line. Show the output only on failure.
+  if [[ $(tail -n1 <<<"$TOKEN") == glpat-* ]]; then
+    TOKEN=$(tail -n1 <<<"$TOKEN")
+  else
+    printf '%s\n' "$TOKEN" >&2
+    TOKEN=""
+    die "Could not create the temporary admin token (output above)"
+  fi
   ok "Token created"
 }
 
@@ -266,7 +273,6 @@ stored_runner_token() {
 write_runner_config() {
   local cfg current
   cfg=$(<config/runner.toml.tmpl)
-  cfg=${cfg//__GITLAB_HTTP_PORT__/$GITLAB_HTTP_PORT}
   cfg=${cfg//__GITLAB_IP__/$GITLAB_IP}
   cfg=${cfg//__RUNNER_TOKEN__/$1}
   current=$(docker compose exec -T gitlab-runner cat "$RUNNER_CONFIG" 2>/dev/null || true)
