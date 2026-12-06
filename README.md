@@ -8,8 +8,8 @@ its pipeline (lint → test → build) runs on the runner and passes.
 |---|---|
 | GitLab | **CE 19.6.2** at <http://gitlab.localhost:8080> (SSH on port 2222). Loopback only. |
 | Runner | **19.6.2**, Docker executor on a private Docker-in-Docker daemon |
-| Footprint | Hard caps of 4 GB + 1.5 GB + 256 MB; measured use: see [Resource tuning](#resource-tuning) |
-| Setup | `./scripts/setup.sh`: idempotent, about 10 minutes on first run |
+| Footprint | Measured **2.2 GiB idle, 2.5 GiB during CI** (untuned GitLab alone: 4.7 GiB). Hard caps 4 GB + 1.5 GB + 256 MB. |
+| Setup | `./scripts/setup.sh`: idempotent, about 5–10 minutes on first run |
 
 ## Contents
 1. [Quick start](#quick-start)
@@ -113,7 +113,7 @@ Admin actions need re-authentication (admin mode is on).
 
 **Clone the demo project**
 ```bash
-# HTTP: use a personal access token (User settings > Access tokens) as the password
+# HTTP: user root + its password, or (better) a personal access token as the password
 git clone http://gitlab.localhost:8080/root/demo-app.git
 # SSH: add your public key first (User settings > SSH keys)
 git clone ssh://git@gitlab.localhost:2222/root/demo-app.git
@@ -271,6 +271,10 @@ Per-job limits (512 MB / 1 CPU) and the image allowlist are in the runner templa
 | Data on unencrypted channels | Loopback HTTP only locally. TLS is required before production. |
 | Telemetry | Service ping disabled |
 
+The CI rows were verified with a throwaway pipeline. The job's capability mask, cgroup
+limits, the missing Docker socket, the refused DinD API and the rejected `quay.io` image
+are all shown in [STEPS.md](STEPS.md) (step 13).
+
 **Accepted residual risks (local demo):**
 - The `dind` container is privileged, so a kernel-level escape from a job would land there.
   The alternatives are Sysbox, rootless DinD, or ephemeral VM runners (autoscaling) in production.
@@ -285,7 +289,7 @@ Per-job limits (512 MB / 1 CPU) and the image allowlist are in the runner templa
 
 | Container | Cap (RAM / CPU) | Why |
 |---|---|---|
-| gitlab | 4 GB / 3 | Tuned GitLab idles around 2.5–3 GB; headroom for Rails console, backups, migrations |
+| gitlab | 4 GB / 3 | Tuned GitLab uses 2.2 GB idle (measured); the rest is headroom for Rails console, backups, restores, migrations |
 | dind (all CI) | 1.5 GB / 2 | 2 concurrent jobs × 512 MB + daemon |
 | gitlab-runner | 256 MB / 0.5 | The Go binary only uses tens of MB |
 | **Total** | **≈ 5.75 GB** | Leaves ≥ 2.25 GB for the OS and other services, even at the caps |
@@ -302,7 +306,41 @@ Per-job limits (512 MB / 1 CPU) and the image allowlist are in the runner templa
 
 **Measured effect**
 
-MEASUREMENTS_PLACEHOLDER
+Same image (19.6.2), same machine, each sampled every 5 s for 2 minutes after boot
+finished and settled. The untuned run used Omnibus defaults (only `external_url` set)
+with a 6 GB safety cap.
+
+| GitLab container | Untuned defaults | Tuned (this repo) | Difference |
+|---|---:|---:|---:|
+| **Memory, idle (docker stats avg)** | **4773 MiB** | **2194 MiB** | **−2579 MiB (−54 %)** |
+| Puma (Rails web) | 2819 MiB · master + 8 workers | 970 MiB · single process | −1849 MiB |
+| Sidekiq (background jobs) | 1004 MiB · 20 threads | 954 MiB · 10 threads | −50 MiB |
+| Bundled monitoring (Prometheus, exporters) | 410 MiB · 5 services | 0 | −410 MiB |
+| PostgreSQL | 378 MiB | 162 MiB | −216 MiB |
+| Gitaly | 327 MiB | 315 MiB | −12 MiB |
+| KAS (Kubernetes agent server) | 71 MiB | 0 | −71 MiB |
+| nginx | 41 MiB · 8 workers | 15 MiB · 2 workers | −26 MiB |
+| Workhorse, Redis, sshd, runit | 105 MiB | 106 MiB | ≈ 0 |
+
+Per-component values are PSS (shared pages split fairly). Their sum is a little higher than
+the container figure, which excludes page cache.
+
+**Whole tuned stack:**
+
+| | GitLab | dind (all CI) | gitlab-runner | **Total** |
+|---|---:|---:|---:|---:|
+| Idle | 2194 MiB | 28 MiB | 20 MiB | **2.2 GiB** |
+| During a pipeline (peak) | 2391 MiB | 116 MiB | 27 MiB | **2.5 GiB** |
+| Cap | 4096 MiB | 1536 MiB | 256 MiB | 5.75 GiB |
+
+What this shows:
+- **Puma is the big lever.** Omnibus sizes Puma workers from the *host's* CPUs and RAM (8 workers
+  here), regardless of the container's 3-CPU / 4 GB limits. Single mode alone saves ~1.8 GB.
+- Untuned, GitLab alone needs ~4.7 GB, which is more than half of an 8 GB host. The whole tuned
+  stack, including CI, peaks at ~2.5 GB, leaving ~5.5 GB for the OS and other services.
+- Fewer Puma processes also mean fewer PostgreSQL connections (−216 MiB).
+- There was headroom under the 4 GB cap for everything tested, including a backup, a full
+  restore and `gitlab:check`. No OOM kills were recorded in any container.
 
 Raw data and method: `measurements/`. To reproduce: `./scripts/measure.sh baseline` (boots
 an untuned GitLab with a 6 GB safety cap, measures it, deletes it) and
@@ -320,7 +358,8 @@ that run background migrations. Never jump over them.
    (19.6.2 → target). Read the release notes.
 3. Set `GITLAB_VERSION` (and `RUNNER_VERSION` to the same minor) in `.env`, one stop at a time:
    ```bash
-   docker compose pull && docker compose up -d --wait
+   docker compose pull
+   ./scripts/setup.sh      # recreates the containers, waits for reconfigure/migrations, re-checks runner + pipeline
    # Before the next stop, let the batched background migrations finish:
    docker compose exec gitlab gitlab-rake gitlab:background_migrations:wait
    ```
@@ -345,6 +384,15 @@ A backup contains `gitlab-backup create` (database, repositories, uploads, CI ar
 `/etc/gitlab` (`gitlab-secrets.json` and SSH host keys, which the GitLab archive does **not**
 include), and the runner `config.toml`. It contains secrets: keep it encrypted and off this host.
 Restoring requires **exactly** the same GitLab version; the script checks this.
+
+Tested on this setup:
+- backup: 37 s (900 KB archive)
+- restore into the running stack: 6.5 min, including the restart and `gitlab:check`
+
+A project created after the backup was gone afterwards, and `demo-app` with its pipeline
+and artifacts was back. During restore, `ERROR: must be owner of extension pg_trgm`
+(also `btree_gist`, `amcheck`) is expected and harmless: the restore runs as a non-superuser
+database user and the extensions already exist.
 
 ---
 

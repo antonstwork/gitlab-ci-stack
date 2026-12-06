@@ -1,35 +1,35 @@
 # Memory measurement: baseline: UNTUNED Omnibus defaults (only external_url set), 6 GB cap
-date:         2026-12-06 17:33 UTC
+date:         2026-12-06 19:08 UTC
 image:        gitlab/gitlab-ce:19.6.2-ce.0
 host:         15.5 GiB RAM, 8 CPUs (Omnibus sees the host's RAM/CPUs, not the container limits)
 method:       docker stats every 5s (cgroup usage minus page cache); per-process PSS from /proc/*/smaps_rollup
 
-first boot (reconfigure done + healthy): 1810s, then 300s settle
+first boot (reconfigure done + healthy): 241s, then 300s settle
 
 ## docker stats (MiB)
 container                          min     avg     max    limit
-gitlab-baseline                   2171    2665    3054     6GiB
+gitlab-baseline                   4699    4773    4854     6GiB
 
 ## GitLab components (PSS)
-other (runit, logging, shells)           33 MiB  (16 processes)
+puma (rails web)                       2819 MiB  (11 processes)
+sidekiq (background jobs)              1004 MiB  (4 processes)
+monitoring (prometheus, exporters)      410 MiB  (16 processes)
+postgresql                              378 MiB  (39 processes)
+gitaly (git storage)                    327 MiB  (4 processes)
+kas (kubernetes agent server)            71 MiB  (3 processes)
+workhorse                                59 MiB  (3 processes)
+nginx                                    41 MiB  (12 processes)
+other (runit, logging, shells)           32 MiB  (16 processes)
+redis                                     8 MiB  (3 processes)
 sshd                                      6 MiB  (4 processes)
-nginx                                     2 MiB  (3 processes)
-monitoring (prometheus, exporters)        1 MiB  (10 processes)
-postgresql                                0 MiB  (2 processes)
-kas (kubernetes agent server)             0 MiB  (2 processes)
-redis                                     0 MiB  (2 processes)
-puma (rails web)                          0 MiB  (2 processes)
-gitaly (git storage)                      0 MiB  (2 processes)
-sidekiq (background jobs)                 0 MiB  (2 processes)
-workhorse                                 0 MiB  (2 processes)
-TOTAL                                    44 MiB
+TOTAL                                  5156 MiB
 
 ## Sizing chosen by Omnibus
-puma processes:            1
-sidekiq threads:           of 20 busy
+puma processes:            9 (1 = single mode; cluster mode = master + workers)
+sidekiq threads:           20
 nginx worker processes:    8
-monitoring processes:      21
-kas processes:             7
+monitoring processes:      5
+kas processes:             1
 postgresql shared_buffers: 256MB
 
 ## OOM kills

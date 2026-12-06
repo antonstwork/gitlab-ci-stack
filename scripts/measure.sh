@@ -76,15 +76,19 @@ breakdown() {
     sort -t$'\t' -k1,1nr | cut -f2- | awk '/^TOTAL/ {t = $0; next} {print} END {print t}'
 }
 
-# sizing CONTAINER: what Omnibus actually started
+# sizing CONTAINER: what Omnibus actually started. The process list is taken once and
+# filtered here on the host, so the search patterns can't match the measuring commands.
 sizing() {
-  local c=$1
-  docker exec "$c" sh -c '
-    printf "puma processes:            %s (master + workers; 1 = single mode)\n" "$(ps -eo args | grep -c "^puma")"
-    printf "sidekiq threads:           %s\n" "$(ps -eo args | grep -o "of [0-9]* busy" | grep -o "[0-9][0-9]*" | tail -n1)"
-    printf "nginx worker processes:    %s\n" "$(ps -eo args | grep -c "^nginx: worker")"
-    printf "monitoring processes:      %s\n" "$(ps -eo args | grep -cE "prometheus|alertmanager|exporter")"
-    printf "kas processes:             %s\n" "$(ps -eo args | grep -c "gitlab-kas")"' || true
+  local c=$1 procs
+  procs=$(docker exec "$c" ps -eo args)
+  count() { grep -cE "$1" <<<"$procs" || true; }
+  printf 'puma processes:            %s (1 = single mode; cluster mode = master + workers)\n' "$(count '^puma')"
+  printf 'sidekiq threads:           %s\n' \
+    "$(grep -oE 'of [0-9]+ busy' <<<"$procs" | grep -oE '[0-9]+' | tail -n1 || true)"
+  printf 'nginx worker processes:    %s\n' "$(count '^nginx: worker')"
+  printf 'monitoring processes:      %s\n' \
+    "$(count 'bin/(prometheus|alertmanager|node_exporter|redis_exporter|postgres_exporter|gitlab-exporter)( |$)')"
+  printf 'kas processes:             %s\n' "$(count 'bin/gitlab-kas( |$)')"
   printf 'postgresql shared_buffers: %s\n' \
     "$(docker exec "$c" gitlab-psql -Atc 'show shared_buffers' 2>/dev/null || echo n/a)"
 }

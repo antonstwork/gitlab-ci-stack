@@ -1,0 +1,36 @@
+# Memory measurement: tuned-pipeline: tuned stack (config/gitlab.rb + caps from .env)
+date:         2026-12-06 18:56 UTC
+image:        gitlab/gitlab-ce:19.6.2-ce.0
+host:         15.5 GiB RAM, 8 CPUs (Omnibus sees the host's RAM/CPUs, not the container limits)
+method:       docker stats every 5s (cgroup usage minus page cache); per-process PSS from /proc/*/smaps_rollup
+
+## docker stats (MiB)
+container                          min     avg     max    limit
+gitlab-stack-gitlab-1             2296    2376    2391     4GiB
+gitlab-stack-dind-1                 28      50     116   1.5GiB
+gitlab-stack-gitlab-runner-1        20      26      27   256MiB
+
+## GitLab components (PSS)
+puma (rails web)                        995 MiB  (3 processes)
+sidekiq (background jobs)               965 MiB  (4 processes)
+gitaly (git storage)                    320 MiB  (5 processes)
+postgresql                              225 MiB  (32 processes)
+workhorse                                60 MiB  (3 processes)
+other (runit, logging, shells)           33 MiB  (16 processes)
+nginx                                    14 MiB  (6 processes)
+redis                                     9 MiB  (3 processes)
+sshd                                      7 MiB  (4 processes)
+TOTAL                                  2629 MiB
+
+## Sizing (set in config/gitlab.rb)
+puma processes:            1 (1 = single mode; cluster mode = master + workers)
+sidekiq threads:           10
+nginx worker processes:    2
+monitoring processes:      0
+kas processes:             0
+postgresql shared_buffers: 256MB
+
+## OOM kills
+gitlab-stack-dind-1            oom_kill=0
+gitlab-stack-gitlab-1          oom_kill=0
+gitlab-stack-gitlab-runner-1   oom_kill=0
