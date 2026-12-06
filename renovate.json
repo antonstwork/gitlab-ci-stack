@@ -1,0 +1,39 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Image versions pinned in .env (marked with '# renovate:' comments)",
+      "managerFilePatterns": ["/(^|/)\\.env$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+[A-Z_]+=(?<currentValue>\\S+)"
+      ]
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "GitLab CE tags look like 19.6.2-ce.0",
+      "matchDepNames": ["gitlab/gitlab-ce"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-ce\\.(?<build>\\d+)$"
+    },
+    {
+      "description": "Runner tags look like alpine-v19.6.2",
+      "matchDepNames": ["gitlab/gitlab-runner"],
+      "versioning": "regex:^alpine-v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "Docker-in-Docker tags look like 29.10.1-dind",
+      "matchDepNames": ["docker"],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)-dind$"
+    },
+    {
+      "description": "Upgrade GitLab and its Runner together, in one merge request",
+      "matchDepNames": ["gitlab/gitlab-ce", "gitlab/gitlab-runner"],
+      "groupName": "GitLab",
+      "prBodyNotes": [
+        "Before merging: take a backup (`./scripts/backup.sh`) and check required upgrade stops at https://gitlab-com.gitlab.io/support/toolbox/upgrade-path/ . Never skip a required stop."
+      ]
+    }
+  ]
+}

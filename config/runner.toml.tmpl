@@ -1,0 +1,61 @@
+# =============================================================================
+# GitLab Runner configuration (template)
+# -----------------------------------------------------------------------------
+# scripts/setup.sh renders this into the runner-config volume as
+# /etc/gitlab-runner/config.toml, replacing the __PLACEHOLDERS__. The real file
+# holds the runner's authentication token, so it is never committed.
+# The runner reloads config.toml automatically when it changes.
+# Reference: https://docs.gitlab.com/runner/configuration/advanced-configuration/
+# =============================================================================
+
+concurrent = 2          # max parallel jobs; fits the DinD memory cap (2 x 512 MB + daemon)
+check_interval = 3      # seconds between job polls
+shutdown_timeout = 30   # seconds to let running jobs finish on stop
+log_level = "info"
+
+[[runners]]
+  name = "dind-runner"
+  # Internal name, not http://gitlab.localhost:8080: curl/git resolve *.localhost to the
+  # container's own loopback (RFC 6761) and ignore /etc/hosts.
+  url = "http://gitlab:__GITLAB_HTTP_PORT__"
+  clone_url = "http://gitlab:__GITLAB_HTTP_PORT__"
+  token = "__RUNNER_TOKEN__"
+  executor = "docker"
+
+  [runners.docker]
+    # --- Where jobs run: the private DinD daemon, over mutual TLS ------------
+    host = "tcp://dind:2376"
+    tls_verify = true
+    tls_cert_path = "/certs/client"
+
+    # --- Which images jobs may use ---------------------------------------------
+    image = "alpine:3.25"                       # default when a job sets no image
+    # Docker Official Images only: names without a namespace or registry, e.g. python:3.14.
+    # Blocks images from arbitrary users and registries (supply-chain risk).
+    # Widen it deliberately, e.g. add "registry.example.com/team/**".
+    allowed_images = ["*", "library/*", "docker.io/library/*"]
+    allowed_services = ["*", "library/*", "docker.io/library/*"]
+    pull_policy = ["if-not-present"]            # reuse cached images; fewer Docker Hub pulls
+    allowed_pull_policies = ["if-not-present", "always"]
+
+    # --- Job container hardening ---------------------------------------------
+    privileged = false                          # never: privileged means root on the DinD host
+    security_opt = ["no-new-privileges:true"]   # setuid binaries can't raise privileges
+    # Drop capabilities that normal build/test jobs don't need
+    # (raw sockets / ARP spoofing, device nodes, chroot, file caps, audit).
+    cap_drop = ["NET_RAW", "MKNOD", "SYS_CHROOT", "SETFCAP", "AUDIT_WRITE"]
+    oom_kill_disable = false
+
+    # --- Per-job resource limits (on top of the DinD container's overall cap) ---
+    memory = "512m"
+    memory_swap = "512m"
+    cpus = "1"
+
+    # --- Networking -------------------------------------------------------------
+    # Job containers (inside DinD) can't use Docker's embedded DNS, so map "gitlab" to its fixed IP.
+    extra_hosts = ["gitlab:__GITLAB_IP__"]
+
+    # --- Cache ------------------------------------------------------------------
+    disable_cache = false
+    volumes = ["/cache"]                        # per-project cache volumes inside DinD
+    shm_size = 0

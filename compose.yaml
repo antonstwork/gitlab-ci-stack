@@ -1,0 +1,152 @@
+# =============================================================================
+# Self-hosted GitLab CE + GitLab Runner (Docker executor on a private DinD daemon)
+#
+#   docker compose up -d          start (or ./scripts/setup.sh on first run)
+#   docker compose down           stop; all data stays in named volumes
+#
+# Every machine-specific value lives in .env. Secrets live in ./secrets/.
+# =============================================================================
+
+# Fixed project name, so volume and network names don't depend on the clone folder name.
+name: gitlab-stack
+
+# Shared log settings: Docker's json-file driver with rotation, so logs can't fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------------------
+  # GitLab CE (Omnibus: Rails/Puma, Sidekiq, Gitaly, PostgreSQL, Redis, nginx)
+  # ---------------------------------------------------------------------------
+  gitlab:
+    image: gitlab/gitlab-ce:${GITLAB_VERSION:?set GITLAB_VERSION in .env}
+    hostname: ${GITLAB_HOST}
+    restart: unless-stopped
+    environment:
+      GITLAB_OMNIBUS_CONFIG: "from_file('/omnibus_config.rb')"
+      # Read by config/gitlab.rb
+      GITLAB_HOST: ${GITLAB_HOST}
+      GITLAB_HTTP_PORT: ${GITLAB_HTTP_PORT}
+      GITLAB_SSH_PORT: ${GITLAB_SSH_PORT}
+    configs:
+      - source: gitlab_rb
+        target: /omnibus_config.rb
+    secrets:
+      - gitlab_root_password
+    ports:
+      # Loopback only: reachable from this machine, not from the network.
+      - "${BIND_IPV4}:${GITLAB_HTTP_PORT}:${GITLAB_HTTP_PORT}"
+      - "[${BIND_IPV6}]:${GITLAB_HTTP_PORT}:${GITLAB_HTTP_PORT}"
+      - "${BIND_IPV4}:${GITLAB_SSH_PORT}:22"
+      - "[${BIND_IPV6}]:${GITLAB_SSH_PORT}:22"
+    volumes:
+      - gitlab-config:/etc/gitlab       # gitlab-secrets.json, SSH host keys (back these up!)
+      - gitlab-data:/var/opt/gitlab     # repositories, PostgreSQL, uploads, CI artifacts
+      - gitlab-logs:/var/log/gitlab
+    networks:
+      gitlab-net:
+        # Fixed address: CI jobs inside DinD can't use Docker's DNS, so the runner
+        # writes "gitlab -> this IP" into each job container's /etc/hosts.
+        ipv4_address: ${GITLAB_IP}
+    shm_size: 256m                      # recommended by the GitLab Docker docs
+    mem_limit: ${GITLAB_MEM_LIMIT}
+    memswap_limit: ${GITLAB_MEM_LIMIT}  # same value = this container never uses swap
+    cpus: ${GITLAB_CPUS}
+    security_opt:
+      - no-new-privileges:true
+    # Time for PostgreSQL & co. to shut down cleanly before SIGKILL (Docker's default is 10 s).
+    stop_grace_period: 2m
+    healthcheck:
+      test: ["CMD", "/opt/gitlab/bin/gitlab-healthcheck", "--fail", "--max-time", "10"]
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 10m                 # first boot runs reconfigure + DB migrations
+      start_interval: 10s
+    logging: *logging
+
+  # ---------------------------------------------------------------------------
+  # Private Docker daemon for CI jobs (Docker-in-Docker)
+  # Jobs never touch the host's Docker daemon. They share this container's
+  # RAM/CPU caps and its image cache.
+  # ---------------------------------------------------------------------------
+  dind:
+    image: docker:${DIND_VERSION:?set DIND_VERSION in .env}
+    hostname: dind                      # included in the generated TLS server certificate
+    restart: unless-stopped
+    privileged: true                    # required to run a Docker daemon (see README: Security)
+    environment:
+      # The entrypoint generates a CA plus server/client certs and listens on 2376
+      # with mutual TLS; nothing talks to it in plain text.
+      DOCKER_TLS_CERTDIR: /certs
+    volumes:
+      - dind-data:/var/lib/docker       # image + build cache for CI jobs
+      - dind-certs-ca:/certs/ca         # CA private key: stays in this container only
+      - dind-certs-client:/certs/client # client cert, shared read-only with the runner
+    networks:
+      - gitlab-net
+    mem_limit: ${DIND_MEM_LIMIT}
+    memswap_limit: ${DIND_MEM_LIMIT}
+    cpus: ${DIND_CPUS}
+    pids_limit: 2048                    # caps all CI processes together (stops fork bombs)
+    healthcheck:
+      test: ["CMD", "docker", "--host", "unix:///var/run/docker.sock", "version", "--format", "{{.Server.Version}}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 1m
+      start_interval: 2s
+    logging: *logging
+
+  # ---------------------------------------------------------------------------
+  # GitLab Runner: polls GitLab for jobs and runs them on the DinD daemon
+  # ---------------------------------------------------------------------------
+  gitlab-runner:
+    image: gitlab/gitlab-runner:${RUNNER_VERSION:?set RUNNER_VERSION in .env}
+    restart: unless-stopped
+    depends_on:
+      dind:
+        condition: service_healthy
+    volumes:
+      - runner-config:/etc/gitlab-runner          # config.toml incl. auth token (persistent)
+      - dind-certs-client:/certs/client:ro
+    networks:
+      - gitlab-net
+    # The runner only needs to make outbound connections. Lock the container down.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: ${RUNNER_MEM_LIMIT}
+    memswap_limit: ${RUNNER_MEM_LIMIT}
+    cpus: ${RUNNER_CPUS}
+    logging: *logging
+
+networks:
+  gitlab-net:
+    ipam:
+      config:
+        - subnet: ${STACK_SUBNET}
+
+volumes:
+  gitlab-config:
+  gitlab-data:
+  gitlab-logs:
+  runner-config:
+  dind-data:
+  dind-certs-ca:
+  dind-certs-client:
+
+configs:
+  gitlab_rb:
+    file: ./config/gitlab.rb
+
+secrets:
+  gitlab_root_password:
+    file: ./secrets/gitlab_root_password.txt   # generated by scripts/setup.sh
