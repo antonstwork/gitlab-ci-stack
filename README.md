@@ -271,9 +271,20 @@ Per-job limits (512 MB / 1 CPU) and the image allowlist are in the runner templa
 | Data on unencrypted channels | Loopback HTTP only locally. TLS is required before production. |
 | Telemetry | Service ping disabled |
 
-The CI rows were verified with a throwaway pipeline. The job's capability mask, cgroup
-limits, the missing Docker socket, the refused DinD API and the rejected `quay.io` image
-are all shown in [STEPS.md](STEPS.md) (step 13).
+The CI rows were verified from inside a job, in a throwaway project that was deleted afterwards:
+
+| Check | Result |
+|---|---|
+| Image from `quay.io/…` | Rejected: *"not present on list of allowed images"* |
+| Job capabilities | `CapEff 0x5fb`: `NET_RAW`, `MKNOD`, `SYS_CHROOT`, `SETFCAP`, `AUDIT_WRITE` dropped |
+| `NoNewPrivs` / seccomp | `1` / `2` (filter active) |
+| Per-job cgroup limits | 512 MiB memory, 1 CPU |
+| `/var/run/docker.sock` in a job | Does not exist |
+| DinD API on port 2376 from a job | TLS handshake refused without the client certificate; port 2375 closed |
+| GitLab's published port via the bridge gateway | Connection refused (published on loopback only) |
+
+`ping` still works in jobs: Docker allows unprivileged ICMP sockets, which don't need
+`NET_RAW`. Dropping `NET_RAW` still blocks raw packet crafting, such as ARP spoofing.
 
 **Accepted residual risks (local demo):**
 - The `dind` container is privileged, so a kernel-level escape from a job would land there.
@@ -454,6 +465,5 @@ database user and the extensions already exist.
 │   └── test_demo_app.py
 ├── measurements/          # measured results
 ├── renovate.json          # automated update MRs
-├── README.md
-└── STEPS.md               # how this was built, step by step
+└── README.md
 ```
